@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import api, { messageFromError } from './api'
 import { useAuth } from './AuthContext'
 import PetCard from './components/PetCard'
@@ -50,7 +50,7 @@ function PrivateRoute({ children }) {
 }
 
 function Loading() {
-  return <div className="page-loading"><div className="spinner-border text-success" role="status"><span className="visually-hidden">Cargando</span></div></div>
+  return <div className="page-loading" role="status"><div className="spinner-border text-success" aria-hidden="true" /><span className="loading-label">Cargando información…</span></div>
 }
 
 function Footer() {
@@ -62,24 +62,32 @@ function HomePage() {
   const [pets, setPets] = useState([])
   const [loading, setLoading] = useState(true)
   const [demoMode, setDemoMode] = useState(false)
+  const [error, setError] = useState('')
+  const [retryCount, setRetryCount] = useState(0)
   useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
     api.get('/mascotas', { params: { per_page: 3 } })
       .then(({ data }) => {
+        if (!active) return
         const availablePets = data.data || []
-        if (availablePets.length) setPets(availablePets)
+        if (availablePets.length) { setPets(availablePets); setDemoMode(false) }
         else if (DEMO_MODE_ENABLED) {
           setPets(demoState.pets.filter((pet) => pet.publicada && pet.estado?.codigo === 'disponible').slice(0, 3))
           setDemoMode(true)
-        }
+        } else { setPets([]); setDemoMode(false) }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (!active) return
         if (DEMO_MODE_ENABLED) {
           setPets(demoState.pets.filter((pet) => pet.publicada && pet.estado?.codigo === 'disponible').slice(0, 3))
           setDemoMode(true)
-        }
+        } else setError(messageFromError(err))
       })
-      .finally(() => setLoading(false))
-  }, [demoState.pets])
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [demoState.pets, retryCount])
   return <>
     <main>
       <section className="hero-section">
@@ -104,7 +112,7 @@ function HomePage() {
         <div className="container">
           <div className="section-heading"><div><span className="eyebrow">Encuentros que cambian todo</span><h2>Alguien especial te espera</h2><p>Conoce algunas mascotas disponibles para adopción.</p></div><Link className="text-link" to="/mascotas">Ver todas las mascotas <span aria-hidden="true">→</span></Link></div>
           {demoMode && <div className="demo-notice" role="status"><strong>Vista de demostración</strong><span>Estas mascotas son datos de ejemplo; explora sus fichas en el catálogo.</span></div>}
-          {loading ? <Loading /> : pets.length ? <div className="row g-4">{pets.map((pet) => <div className="col-md-6 col-lg-4" key={pet.id}><PetCard pet={pet} /></div>)}</div> : <EmptyState title="Pronto habrá nuevas historias" text="Vuelve a visitar el catálogo de adopciones." />}
+          {loading ? <Loading /> : error ? <section className="error-state" role="alert"><span aria-hidden="true">↻</span><h2>No pudimos cargar las mascotas</h2><p>{error}</p><button className="btn btn-success rounded-pill px-4" onClick={() => setRetryCount((current) => current + 1)}>Intentar de nuevo</button></section> : pets.length ? <div className="row g-4">{pets.map((pet) => <div className="col-md-6 col-lg-4" key={pet.id}><PetCard pet={pet} /></div>)}</div> : <EmptyState title="Pronto habrá nuevas historias" text="Vuelve a visitar el catálogo de adopciones." />}
         </div>
       </section>
 
@@ -121,13 +129,15 @@ function Step({ number, icon, title, text }) {
   return <div className="col-md-4"><div className="step-card"><span className="step-number">{number}</span><div className="step-icon">{icon}</div><h3>{title}</h3><p>{text}</p></div></div>
 }
 
-function EmptyState({ title, text }) {
-  return <div className="empty-state"><span>🐾</span><h3>{title}</h3><p>{text}</p></div>
+function EmptyState({ title, text, action }) {
+  return <div className="empty-state"><span aria-hidden="true">🐾</span><h3>{title}</h3><p>{text}</p>{action}
+  </div>
 }
 
 function CatalogPage() {
   const { state: demoState } = useDemoData()
   const [filters, setFilters] = useState({ q: '', especie_id: '', sexo: '', tamano: '' })
+  const [queryDraft, setQueryDraft] = useState('')
   const demoAllowed = DEMO_MODE_ENABLED
   const [species, setSpecies] = useState(demoAllowed ? demoState.species : [])
   const [page, setPage] = useState(1)
@@ -136,6 +146,14 @@ function CatalogPage() {
   const [error, setError] = useState('')
   const [demoMode, setDemoMode] = useState(false)
   const [useLocalDemo, setUseLocalDemo] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFilters((current) => current.q === queryDraft ? current : { ...current, q: queryDraft })
+      setPage(1)
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [queryDraft])
   const showDemoResults = useCallback((selectedFilters, selectedPage) => {
     const pets = filterDemoPets(demoState.pets.filter((pet) => pet.publicada && pet.estado?.codigo === 'disponible'), selectedFilters)
     const perPage = 9
@@ -185,26 +203,36 @@ function CatalogPage() {
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [filters, page, useLocalDemo, demoAllowed, demoState.pets, showDemoResults])
+  }, [filters, page, useLocalDemo, demoAllowed, demoState.pets, showDemoResults, retryCount])
   function changeFilter(event) {
-    setFilters((current) => ({ ...current, [event.target.name]: event.target.value }))
+    if (event.target.name === 'q') setQueryDraft(event.target.value)
+    else {
+      setFilters((current) => ({ ...current, [event.target.name]: event.target.value }))
+      setPage(1)
+    }
+  }
+  function clearFilters() {
+    setQueryDraft('')
+    setFilters({ q: '', especie_id: '', sexo: '', tamano: '' })
     setPage(1)
   }
+  const hasActiveFilters = Boolean(queryDraft || filters.especie_id || filters.sexo || filters.tamano)
+  const resultCount = result.total ?? result.data?.length ?? 0
   return <main className="container page-container">
-    <div className="page-intro"><span className="eyebrow">Adopción responsable</span><h1>Encuentra a tu compañero</h1><p>Busca entre las mascotas publicadas por refugios y responsables.</p></div>
+    <div className="page-intro"><span className="eyebrow">Adopción responsable</span><h1>Encuentra a tu compañero</h1><p>Cuéntanos qué buscas y descubre mascotas que esperan un hogar como el tuyo.</p></div>
     <div className="filter-panel row g-3 align-items-end mb-4">
-      <div className="col-lg-4"><label className="form-label" htmlFor="search">Buscar por nombre</label><input id="search" className="form-control" name="q" value={filters.q} onChange={changeFilter} placeholder="Por ejemplo, Luna" /></div>
+      <div className="col-lg-4"><label className="form-label" htmlFor="search">Buscar por nombre</label><input id="search" type="search" className="form-control" name="q" value={queryDraft} onChange={changeFilter} placeholder="Por ejemplo, Luna" /></div>
       <div className="col-6 col-lg-2"><label className="form-label" htmlFor="species">Especie</label><select id="species" className="form-select" name="especie_id" value={filters.especie_id} onChange={changeFilter}><option value="">Todas</option>{species.map((item) => <option key={item.id} value={item.id}>{item.nombre}</option>)}</select></div>
       <div className="col-6 col-lg-2"><label className="form-label" htmlFor="sex">Sexo</label><select id="sex" className="form-select" name="sexo" value={filters.sexo} onChange={changeFilter}><option value="">Todos</option><option value="hembra">Hembra</option><option value="macho">Macho</option><option value="desconocido">Sin especificar</option></select></div>
       <div className="col-6 col-lg-2"><label className="form-label" htmlFor="size">Tamaño</label><select id="size" className="form-select" name="tamano" value={filters.tamano} onChange={changeFilter}><option value="">Todos</option><option value="pequeno">Pequeño</option><option value="mediano">Mediano</option><option value="grande">Grande</option></select></div>
-      <div className="col-6 col-lg-2"><button className="btn btn-outline-success w-100" onClick={() => { setFilters({ q: '', especie_id: '', sexo: '', tamano: '' }); setPage(1) }}>Limpiar filtros</button></div>
+      <div className="col-6 col-lg-2"><button type="button" className="btn btn-outline-success w-100" onClick={clearFilters} disabled={!hasActiveFilters}>Limpiar filtros</button></div>
     </div>
     {demoMode && <div className="demo-notice" role="status"><strong>Modo demostración</strong><span>Las fichas y solicitudes se actualizan durante el recorrido y quedan guardadas solo en este navegador.</span></div>}
-    {error && <div className="alert alert-danger">{error}</div>}
-    {loading ? <Loading /> : result.data?.length ? <>
+    {!loading && !error && <div className="catalog-results-summary" role="status" aria-live="polite"><strong>{resultCount} {resultCount === 1 ? 'mascota encontrada' : 'mascotas encontradas'}</strong>{hasActiveFilters && <span> · Resultados según tu búsqueda</span>}</div>}
+    {loading ? <Loading /> : error ? <section className="error-state" role="alert"><span aria-hidden="true">↻</span><h2>No pudimos cargar el catálogo</h2><p>{error}</p><button className="btn btn-success rounded-pill px-4" onClick={() => setRetryCount((current) => current + 1)}>Intentar de nuevo</button></section> : result.data?.length ? <>
       <div className="row g-4">{result.data.map((pet) => <div className="col-md-6 col-lg-4" key={pet.id}><PetCard pet={pet} /></div>)}</div>
       {result.last_page > 1 && <div className="pagination-row"><button className="btn btn-outline-success rounded-pill" disabled={page <= 1} onClick={() => setPage(page - 1)}>← Anterior</button><span>Página {result.current_page || page} de {result.last_page || 1}</span><button className="btn btn-outline-success rounded-pill" disabled={page >= result.last_page} onClick={() => setPage(page + 1)}>Siguiente →</button></div>}
-    </> : <EmptyState title="No encontramos coincidencias" text="Prueba con otros filtros o vuelve más tarde." />}
+    </> : <EmptyState title={hasActiveFilters ? 'No encontramos coincidencias' : 'Aún no hay mascotas publicadas'} text={hasActiveFilters ? 'Prueba quitando algún filtro o busca por otro nombre.' : 'Vuelve pronto; nuevas mascotas aparecerán aquí.'} action={hasActiveFilters && <button className="btn btn-outline-success rounded-pill mt-3" onClick={clearFilters}>Ver todas las mascotas</button>} />}
   </main>
 }
 
@@ -213,45 +241,69 @@ function PetDetailPage() {
   const { id } = useParams()
   const { user, loginDemo } = useAuth()
   const navigate = useNavigate()
+  const detailPath = `/mascotas/${id}`
   const [pet, setPet] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [noticeType, setNoticeType] = useState('info')
   const [motivation, setMotivation] = useState('Quiero conocer más sobre esta mascota y puedo ofrecerle un hogar responsable.')
   const [sending, setSending] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [switchingRole, setSwitchingRole] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
   const demoUser = user?.isDemo ? { ...user, name: demoState.profiles[user.id]?.name || user.name } : user
   const demoAllowed = DEMO_MODE_ENABLED
   useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
     if (demoAllowed && String(id).startsWith('demo-')) {
       setPet(demoState.pets.find((item) => item.id === id) || null)
       setLoading(false)
+      return () => { active = false }
+    }
+    api.get('/mascotas/' + id).then(({ data }) => { if (active) setPet(data.mascota) }).catch((err) => { if (active) setError(messageFromError(err)) }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [id, demoAllowed, demoState.pets, retryCount])
+  async function apply() {
+    if (!user) return navigate('/iniciar-sesion', { state: { from: detailPath } })
+    if (user.role?.nombre !== 'Adoptante') {
+      setNoticeType('warning')
+      setNotice('Las solicitudes de adopción se envían desde una cuenta Adoptante.')
       return
     }
-    api.get('/mascotas/' + id).then(({ data }) => setPet(data.mascota)).catch((err) => setError(messageFromError(err))).finally(() => setLoading(false))
-  }, [id, demoAllowed, demoState.pets])
-  async function apply() {
     if (pet?.demo) {
-      if (!demoUser) return navigate('/iniciar-sesion')
-      if (demoUser.role?.nombre !== 'Adoptante') {
-        setNotice('Cambia al rol Adoptante en el menú de demostración para enviar una solicitud.')
-        return
-      }
       try {
         actions.submitAdoptionRequest(pet.id, demoUser, motivation)
+        setSubmitted(true)
+        setNoticeType('success')
         setNotice(`Solicitud enviada para ${pet.nombre}. El refugio puede revisarla desde su panel.`)
-      } catch (err) { setNotice(err.message) }
+      } catch (err) { setNoticeType('danger'); setNotice(err.message) }
       return
     }
-    if (!user) return navigate('/iniciar-sesion')
     setSending(true)
     setNotice('')
     try {
-      await api.post('/publicaciones/' + pet.publicacion_id + '/solicitudes', { motivacion: 'Quiero conocer más sobre esta mascota.' })
+      await api.post('/publicaciones/' + pet.publicacion_id + '/solicitudes', { motivacion })
+      setSubmitted(true)
+      setNoticeType('success')
       setNotice('Tu solicitud quedó registrada. Puedes consultar su estado desde tu panel.')
-    } catch (err) { setNotice(messageFromError(err)) } finally { setSending(false) }
+    } catch (err) { setNoticeType('danger'); setNotice(messageFromError(err)) } finally { setSending(false) }
+  }
+  async function switchToAdopter() {
+    setSwitchingRole(true)
+    try {
+      await loginDemo('Adoptante')
+      setNoticeType('success')
+      setNotice('Listo. Ya puedes enviar una solicitud como Adoptante.')
+    } catch (err) {
+      setNoticeType('danger')
+      setNotice(err.message || 'No pudimos cambiar al rol Adoptante.')
+    } finally { setSwitchingRole(false) }
   }
   if (loading) return <Loading />
-  if (error) return <main className="container page-container"><div className="alert alert-warning">{error}</div><Link to="/mascotas">Volver al catálogo</Link></main>
+  if (error) return <main className="container page-container"><section className="error-state" role="alert"><span aria-hidden="true">↻</span><h2>No pudimos abrir esta ficha</h2><p>{error}</p><button className="btn btn-success rounded-pill px-4" onClick={() => setRetryCount((current) => current + 1)}>Intentar de nuevo</button><Link to="/mascotas" className="back-link mt-2">Volver al catálogo</Link></section></main>
   if (!pet) return null
   return <main className="container page-container">
     <Link to="/mascotas" className="back-link">← Volver al catálogo</Link>
@@ -260,10 +312,11 @@ function PetDetailPage() {
       <div className="detail-photo">{pet.fotografia ? <img src={pet.fotografia} alt={pet.nombre} /> : <span>{pet.emoji || (pet.especie?.nombre === 'Gato' ? '🐱' : '🐶')}</span>}</div>
       <div className="detail-copy"><span className="eyebrow">{pet.especie?.nombre}{pet.raza?.nombre ? ' · ' + pet.raza.nombre : ''}</span><h1>{pet.nombre}</h1><p className="lead">{pet.descripcion || 'Una nueva historia está por comenzar.'}</p><div className="pet-facts"><Fact label="Edad" value={formatAge(pet.edad_estimada_anios)} /><Fact label="Sexo" value={pet.sexo || 'Por conocer'} /><Fact label="Tamaño" value={formatSize(pet.tamano)} /><Fact label="Estado" value={pet.estado?.nombre || 'Disponible'} /></div>
         {pet.refugio && <div className="shelter-card"><span className="shelter-icon">🏡</span><div><strong>{pet.refugio.nombre}</strong><small>{[pet.refugio.municipio, pet.refugio.departamento].filter(Boolean).join(', ') || 'Colombia'}</small></div></div>}
-        {notice && <div className="alert alert-info mt-3" role="status">{notice}</div>}
-        {pet.demo && user?.role?.nombre === 'Adoptante' && pet.estado?.codigo === 'disponible' && <div className="mt-4"><label className="form-label" htmlFor="demo-motivation">Cuéntale al refugio por qué quieres adoptar</label><textarea id="demo-motivation" className="form-control" rows="3" value={motivation} onChange={(event) => setMotivation(event.target.value)} /><button className="btn btn-success btn-lg rounded-pill mt-3 px-5" disabled={sending || demoState.requests.some((item) => item.pet_id === pet.id && item.adopter_id === user.id && ['Pendiente', 'En revisión'].includes(item.status))} onClick={apply}>{demoState.requests.some((item) => item.pet_id === pet.id && item.adopter_id === user.id && ['Pendiente', 'En revisión'].includes(item.status)) ? 'Solicitud enviada' : 'Quiero conocer a ' + pet.nombre}</button></div>}
-        {pet.demo && demoUser && demoUser.role?.nombre !== 'Adoptante' && pet.estado?.codigo === 'disponible' && <button className="btn btn-outline-success mt-4" onClick={async () => { await loginDemo('Adoptante'); setNotice('Ahora estás en el rol Adoptante. Puedes enviar tu solicitud aquí mismo.') }}>Cambiar al rol Adoptante para solicitar</button>}
-        {!demoUser && <p className="small text-secondary mt-3">Elige el rol Adoptante en Demo por roles para enviar una solicitud de muestra.</p>}
+        {notice && <div className={`alert alert-${noticeType} mt-3`} role={noticeType === 'danger' ? 'alert' : 'status'}>{notice}</div>}
+        {user?.role?.nombre === 'Adoptante' && pet.estado?.codigo === 'disponible' && <form className="adoption-request-form mt-4" onSubmit={(event) => { event.preventDefault(); apply() }}><label className="form-label" htmlFor="adoption-motivation">Cuéntale al refugio por qué quieres adoptar</label><textarea id="adoption-motivation" className="form-control" rows="4" maxLength="3000" value={motivation} onChange={(event) => setMotivation(event.target.value)} required /><small className="form-hint">Una breve presentación ayuda al refugio a conocerte.</small><button type="submit" className="btn btn-success btn-lg rounded-pill mt-3 px-5" disabled={sending || submitted || (pet.demo && demoState.requests.some((item) => item.pet_id === pet.id && item.adopter_id === user.id && ['Pendiente', 'En revisión'].includes(item.status)))}>{sending ? 'Enviando solicitud…' : submitted || (pet.demo && demoState.requests.some((item) => item.pet_id === pet.id && item.adopter_id === user.id && ['Pendiente', 'En revisión'].includes(item.status))) ? 'Solicitud enviada' : `Enviar solicitud para ${pet.nombre}`}</button></form>}
+        {!user && pet.estado?.codigo === 'disponible' && <div className="adoption-login-cta mt-4"><p>¿Te gustaría conocer a {pet.nombre}? Inicia sesión como adoptante para enviar una solicitud.</p><Link className="btn btn-success rounded-pill px-4" to="/iniciar-sesion" state={{ from: detailPath }}>Iniciar sesión para solicitar</Link></div>}
+        {user?.isDemo && user.role?.nombre !== 'Adoptante' && pet.estado?.codigo === 'disponible' && <button className="btn btn-outline-success mt-4" onClick={switchToAdopter} disabled={switchingRole}>{switchingRole ? 'Cambiando…' : 'Cambiar al rol Adoptante para solicitar'}</button>}
+        {user && user.role?.nombre !== 'Adoptante' && !pet.demo && pet.estado?.codigo === 'disponible' && <p className="form-hint mt-4">Las solicitudes están disponibles para cuentas de tipo Adoptante. Cambia a una cuenta Adoptante para continuar.</p>}
         {pet.estado?.codigo !== 'disponible' && <span className="status-pill mt-3 d-inline-flex">{pet.estado?.nombre || 'No disponible'}</span>}
       </div>
     </div>
@@ -277,12 +330,16 @@ function formatSize(size) { return ({ pequeno: 'Pequeño', mediano: 'Mediano', g
 function AuthPage({ mode }) {
   const isRegister = mode === 'register'
   const { user, login, loginDemo, register } = useAuth()
+  const location = useLocation()
   const navigate = useNavigate()
+  const returnToPet = typeof location.state?.from === 'string' && location.state.from.startsWith('/mascotas/')
+    ? location.state.from
+    : '/panel'
   const [form, setForm] = useState({ name: '', email: '', telefono: '', password: '', password_confirmation: '' })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
-  if (user) return <Navigate to="/panel" replace />
+  if (user) return <Navigate to={returnToPet} replace />
   if (PUBLIC_DEMO_MODE && isRegister) return <Navigate to="/iniciar-sesion" replace />
   function change(event) { setForm((current) => ({ ...current, [event.target.name]: event.target.value })) }
   async function enterDemo(role) {
@@ -291,7 +348,7 @@ function AuthPage({ mode }) {
     setNotice('')
     try {
       await loginDemo(role)
-      navigate('/panel')
+      navigate(returnToPet)
     } catch (err) { setError(err.message || 'No fue posible abrir la vista demo.') } finally { setBusy(false) }
   }
   function selectDemoAccount(role) {
@@ -312,14 +369,14 @@ function AuthPage({ mode }) {
     try {
       if (isRegister) await register(form)
       else await login({ email: form.email, password: form.password })
-      navigate('/panel')
+      navigate(returnToPet)
     } catch (err) {
       const credentialsAreFromDemoPicker = PUBLIC_DEMO_MODE && Object.values(DEMO_ACCOUNTS)
         .some((account) => account.email === form.email && account.password === form.password)
       const demoLoginWasRejected = [401, 422].includes(err?.response?.status)
 
       setError(credentialsAreFromDemoPicker && demoLoginWasRejected
-        ? 'No se pudo validar la cuenta demo. Confirma que docs/supabase-inicializacion.sql se haya ejecutado en la base PostgreSQL conectada a esta API.'
+        ? 'No pudimos validar esta cuenta de prueba. Pídele al administrador que revise la conexión de PetLink.'
         : messageFromError(err))
     } finally { setBusy(false) }
   }
@@ -331,12 +388,12 @@ function AuthPage({ mode }) {
           <Field label="Correo electrónico" name="email" type="email" value={form.email} onChange={change} required autoComplete="email" />
           <Field label="Contraseña" name="password" type="password" value={form.password} onChange={change} required minLength={isRegister ? 10 : 1} autoComplete={isRegister ? 'new-password' : 'current-password'} />
           {isRegister && <Field label="Confirmar contraseña" name="password_confirmation" type="password" value={form.password_confirmation} onChange={change} required minLength={10} autoComplete="new-password" />}
-          {!isRegister && DEMO_LOGIN_ENABLED && <details className="demo-login" open><summary>Rellenar una cuenta de demostración</summary><div className="demo-login-list">{DEMO_ROLES.map((role) => <button type="button" className="btn btn-sm btn-outline-success" key={role} disabled={busy} onClick={() => selectDemoAccount(role)}>{role}</button>)}</div><small>{DEMO_MODE_ENABLED ? 'Vista local: permite recorrer los paneles sin backend.' : 'Rellena este formulario con una cuenta de prueba. El botón Iniciar sesión valida las credenciales con el backend y las acciones se guardan en PostgreSQL.'}</small></details>}
+          {!isRegister && DEMO_LOGIN_ENABLED && <details className="demo-login"><summary>¿Quieres explorar PetLink? Prueba una cuenta demo</summary><div className="demo-login-list">{DEMO_ROLES.map((role) => <button type="button" className="btn btn-sm btn-outline-success" key={role} disabled={busy} onClick={() => selectDemoAccount(role)}>{role}</button>)}</div><small>{DEMO_MODE_ENABLED ? 'Explora los paneles con datos de ejemplo.' : 'Usa una cuenta de prueba para explorar el sistema.'}</small></details>}
           {notice && <div className="alert alert-success py-2" role="status">{notice}</div>}
-          {error && <div className="alert alert-danger py-2">{error}</div>}
+          {error && <div className="alert alert-danger py-2" role="alert">{error}</div>}
           <button className="btn btn-success btn-lg rounded-pill w-100 mt-2" disabled={busy}>{busy ? 'Un momento…' : isRegister ? 'Crear mi cuenta' : 'Iniciar sesión'}</button>
         </form>
-        {!PUBLIC_DEMO_MODE && <><p className="auth-switch">{isRegister ? '¿Ya tienes cuenta?' : '¿Primera vez en PetLink?'} <Link to={isRegister ? '/iniciar-sesion' : '/registro'}>{isRegister ? 'Inicia sesión' : 'Regístrate'}</Link></p>
+        {!PUBLIC_DEMO_MODE && <><p className="auth-switch">{isRegister ? '¿Ya tienes cuenta?' : '¿Primera vez en PetLink?'} <Link to={isRegister ? '/iniciar-sesion' : '/registro'} state={location.state}>{isRegister ? 'Inicia sesión' : 'Regístrate'}</Link></p>
           {!isRegister && <p className="auth-switch mt-2"><Link to="/recuperar-contrasena">¿Olvidaste tu contraseña?</Link></p>}</>}
 
     </div>
@@ -456,15 +513,16 @@ function DashboardPage() {
     {role === 'Hogar temporal' && <FosterActivity home={modules.home} assignments={modules.assignments || []} onDone={load} onNotice={announce} />}
     {role === 'Administrador' && <AdminActivity dashboard={payload} />}
     {role === 'Refugio' && <ReportPanel />}
+    {(role === 'Administrador' || role === 'Refugio') && <ReportsModule role={role} />}
     <div className="dashboard-footer-note"><span>💚</span> Gracias por ser parte de una comunidad que cuida y conecta.</div>
   </main>
 }
 
 function DashboardNav({ role }) {
   const menus = {
-    Administrador: [['Resumen', '#resumen'], ['Notificaciones', '#notificaciones'], ['Mascotas', '#gestion-mascotas'], ['Solicitudes', '#solicitudes-recibidas'], ['Hogares', '#asignaciones'], ['Usuarios y roles', '#usuarios-roles'], ['Catálogos', '#catalogos'], ['Auditoría', '#auditoria'], ['Módulos y reportes', '#reportes-admin']],
+    Administrador: [['Resumen', '#resumen'], ['Notificaciones', '#notificaciones'], ['Mascotas', '#gestion-mascotas'], ['Solicitudes', '#solicitudes-recibidas'], ['Hogares', '#asignaciones'], ['Usuarios y roles', '#usuarios-roles'], ['Catálogos', '#catalogos'], ['Auditoría', '#auditoria'], ['Módulos y reportes', '#reportes-admin'], ['Informes', '#informes']],
     Adoptante: [['Explorar mascotas', '/mascotas'], ['Notificaciones', '#notificaciones'], ['Mis solicitudes', '#mis-solicitudes'], ['Adopciones', '#mis-adopciones'], ['Citas', '#mis-citas'], ['Perfil', '#mi-perfil']],
-    Refugio: [['Mascotas y publicaciones', '#gestion-mascotas'], ['Notificaciones', '#notificaciones'], ['Solicitudes recibidas', '#solicitudes-recibidas'], ['Hogares temporales', '#asignaciones'], ['Reportes', '#reportes-refugio'], ['Perfil', '#mi-perfil']],
+    Refugio: [['Mascotas y publicaciones', '#gestion-mascotas'], ['Notificaciones', '#notificaciones'], ['Solicitudes recibidas', '#solicitudes-recibidas'], ['Hogares temporales', '#asignaciones'], ['Reportes', '#reportes-refugio'], ['Informes', '#informes'], ['Perfil', '#mi-perfil']],
     Veterinario: [['Agenda', '#agenda-veterinaria'], ['Notificaciones', '#notificaciones'], ['Historiales', '#historial-veterinario'], ['Vacunas', '#vacunas-veterinario'], ['Perfil', '#mi-perfil']],
     'Hogar temporal': [['Mi hogar', '#mi-hogar'], ['Notificaciones', '#notificaciones'], ['Asignaciones', '#asignaciones-hogar'], ['Perfil', '#mi-perfil']],
   }
@@ -510,6 +568,56 @@ function DownloadReportButton() {
     } catch (err) { setError(messageFromError(err)) } finally { setBusy(false) }
   }
   return <div className="text-end"><button className="btn btn-outline-success" onClick={download} disabled={busy}>{busy ? 'Preparando…' : 'Descargar CSV'}</button>{error && <small className="d-block text-danger mt-1">{error}</small>}</div>
+}
+
+const REPORTS = [
+  { key: 'adopciones_por_mes', title: 'Adopciones por mes', text: 'Adopciones formalizadas y adoptantes distintos en cada mes del período.', columns: [['Mes', 'periodo'], ['Adopciones', 'adopciones'], ['Adoptantes', 'adoptantes']], chart: ['periodo', 'adopciones'] },
+  { key: 'solicitudes_por_estado', title: 'Solicitudes por estado', text: 'Pendientes, en revisión, aprobadas, rechazadas y formalizadas.', columns: [['Estado', 'estado'], ['Total', 'total']], chart: ['estado', 'total'] },
+  { key: 'mascotas_mas_solicitadas', title: 'Mascotas más solicitadas', text: 'Top 10 de mascotas con más solicitudes de adopción y cuántas fueron aprobadas.', columns: [['Mascota', 'mascota'], ['Especie', 'especie'], ['Refugio', 'refugio'], ['Solicitudes', 'solicitudes'], ['Aprobadas', 'aprobadas']], chart: ['mascota', 'solicitudes'] },
+  { key: 'inventario_por_especie_estado', title: 'Inventario por especie y estado', text: 'Mascotas registradas hoy según especie y estado (disponible, adoptada, en hogar temporal…).', columns: [['Especie', 'especie'], ['Estado', 'estado'], ['Total', 'total']] },
+  { key: 'tiempo_promedio_adopcion', title: 'Tiempo promedio hasta la adopción', text: 'Días promedio entre la publicación y la adopción, por especie.', columns: [['Especie', 'especie'], ['Adopciones', 'adopciones'], ['Días promedio', 'dias_promedio']] },
+  { key: 'atenciones_por_veterinario', title: 'Atenciones por veterinario', text: 'Citas del período por profesional: realizadas, pendientes y canceladas.', columns: [['Veterinario', 'veterinario'], ['Especialidad', 'especialidad'], ['Citas', 'total_citas'], ['Realizadas', 'realizadas'], ['Pendientes', 'pendientes'], ['Canceladas', 'canceladas']], chart: ['veterinario', 'total_citas'] },
+  { key: 'donaciones_por_refugio', title: 'Donaciones por refugio', text: 'Número de aportes y total en pesos por refugio y tipo de aporte.', columns: [['Refugio', 'refugio'], ['Tipo', 'tipo_aporte'], ['Aportes', 'aportes'], ['Total COP', 'total_cop']] },
+  { key: 'ocupacion_hogares', title: 'Ocupación de hogares temporales', text: 'Capacidad, acogidas activas y porcentaje de ocupación de cada hogar.', columns: [['Responsable', 'responsable'], ['Capacidad', 'capacidad'], ['Activas', 'activas'], ['Ocupación %', 'ocupacion_pct'], ['Finalizadas', 'finalizadas']] },
+  { key: 'refuerzos_vacuna_proximos', title: 'Refuerzos de vacuna próximos o vencidos', text: 'Vacunas cuyo refuerzo vence en los próximos 30 días (negativo = vencido).', columns: [['Mascota', 'mascota'], ['Vacuna', 'vacuna'], ['Aplicada', 'aplicada_en'], ['Refuerzo', 'refuerzo_en'], ['Días restantes', 'dias_restantes']] },
+]
+
+function ReportsModule({ role }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const yearAgo = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10)
+  const [filters, setFilters] = useState({ desde: yearAgo, hasta: today })
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const load = useCallback(async (params) => {
+    setBusy(true); setError('')
+    try { const { data: response } = await api.get('/informes', { params }); setData(response) } catch (err) { setError(messageFromError(err)) } finally { setBusy(false) }
+  }, [])
+  useEffect(() => { load({ desde: yearAgo, hasta: today }) }, [load, yearAgo, today])
+  function exportCsv(report, rows) {
+    const escape = (value) => '"' + String(value ?? '').replaceAll('"', '""') + '"'
+    const lines = [report.columns.map(([label]) => escape(label)).join(','), ...rows.map((row) => report.columns.map(([, key]) => escape(row[key])).join(','))]
+    const url = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }))
+    const anchor = document.createElement('a'); anchor.href = url; anchor.download = `petlink-${report.key}.csv`; anchor.click(); URL.revokeObjectURL(url)
+  }
+  return <Section id="informes" eyebrow={role === 'Administrador' ? 'Informes globales' : 'Informes de tu refugio'} title="Informes">
+    <form className="row g-3 align-items-end mb-3" onSubmit={(event) => { event.preventDefault(); load(filters) }}>
+      <div className="col-sm-4"><Field label="Desde" name="informe-desde" type="date" value={filters.desde} onChange={(e) => setFilters({ ...filters, desde: e.target.value })} required /></div>
+      <div className="col-sm-4"><Field label="Hasta" name="informe-hasta" type="date" value={filters.hasta} min={filters.desde} onChange={(e) => setFilters({ ...filters, hasta: e.target.value })} required /></div>
+      <div className="col-sm-4"><button className="btn btn-success w-100" disabled={busy}>{busy ? 'Consultando…' : 'Generar informes'}</button></div>
+    </form>
+    {error && <div className="alert alert-danger py-2" role="alert">{error}</div>}
+    {data && <p className="small text-secondary">Período {data.filtros.desde} a {data.filtros.hasta} · alcance {data.filtros.alcance}. Datos consultados en PostgreSQL en este momento.</p>}
+    {data && <div className="row g-4">{REPORTS.map((report) => {
+      const rows = data.informes[report.key] || []
+      const max = report.chart ? Math.max(1, ...rows.map((row) => Number(row[report.chart[1]]) || 0)) : 1
+      return <div className="col-lg-6" key={report.key}><article className="h-100 border rounded-3 p-3">
+        <div className="d-flex justify-content-between align-items-start gap-2"><div><h3 className="h6 mb-1">{report.title}</h3><p className="small text-secondary mb-2">{report.text}</p></div>{rows.length > 0 && <button className="btn btn-sm btn-outline-success text-nowrap" onClick={() => exportCsv(report, rows)}>CSV</button>}</div>
+        {report.chart && rows.length > 0 && <div className="status-chart mb-2">{rows.map((row, index) => <div className="status-chart-row" key={index}><span>{String(row[report.chart[0]]).replaceAll('_', ' ')}</span><div className="status-chart-track"><div className="status-chart-fill" style={{ width: `${Math.max(6, (Number(row[report.chart[1]]) || 0) / max * 100)}%` }} /></div><strong>{row[report.chart[1]]}</strong></div>)}</div>}
+        {rows.length ? <div className="table-responsive"><table className="table table-sm align-middle mb-0"><thead><tr>{report.columns.map(([label]) => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{report.columns.map(([label, key]) => <td key={label}>{row[key] ?? '—'}</td>)}</tr>)}</tbody></table></div> : <p className="small text-secondary mb-0">Sin datos para el período seleccionado.</p>}
+      </article></div>
+    })}</div>}
+  </Section>
 }
 
 function Section({ eyebrow, title, children, action, id }) {
